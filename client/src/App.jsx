@@ -349,7 +349,7 @@ Rules: only items with a specific euro amount; match existing positions by name 
   async function syncEtoro() {
     setBusyKey("etoro", true);
     try {
-      const { positions: list } = await api.etoroSync();
+      const { positions: list, fxRate } = await api.etoroSync();
       if (!list?.length) { toast("eToro returned no positions."); return; }
       setPositions(cur => {
         const rest = cur.filter(p => p.platform !== "eToro");
@@ -366,7 +366,7 @@ Rules: only items with a specific euro amount; match existing positions by name 
         });
         return [...rest, ...next];
       });
-      toast(`Synced ${list.length} eToro holdings`);
+      toast(`Synced ${list.length} eToro holdings · converted from USD at each purchase date's rate${fxRate ? ` (today $${fxRate.toFixed(3)} per €)` : ""}`);
       setTimeout(() => refreshPrices(true), 50);
     } catch (e) { toast(`eToro sync failed: ${e.message}`, "error"); }
     finally { setBusyKey("etoro", false); }

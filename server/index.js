@@ -294,6 +294,34 @@ const ETORO_TICKER_MAP = {
   "5712":"NET", "6414":"DDOG", "8666":"VRNS", "8857":"TS", "9495":"YPF",
 };
 
+// eToro accounts are in US dollars. To show everything in euros we convert each
+// purchase at the EUR/USD rate of the day it was made, and today's value at
+// today's rate. Daily rates come from Yahoo (EURUSD=X = dollars per 1 euro).
+async function eurUsdDaily(fromDate) {
+  const p1 = Math.floor(Date.parse(fromDate) / 1000) - 10 * 86400;
+  const p2 = Math.floor(Date.now() / 1000) + 86400;
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/EURUSD=X?interval=1d&period1=${p1}&period2=${p2}`, {
+    headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" },
+  });
+  if (!r.ok) return null;
+  const d = await r.json();
+  const result = d?.chart?.result?.[0];
+  if (!result?.timestamp) return null;
+  const closes = result.indicators?.quote?.[0]?.close || [];
+  const days = [];
+  result.timestamp.forEach((t, i) => { if (closes[i] > 0) days.push([new Date(t * 1000).toISOString().slice(0, 10), closes[i]]); });
+  if (!days.length) return null;
+  const latest = result.meta?.regularMarketPrice || days[days.length - 1][1];
+  // rate on a date = last close on or before it (weekends/holidays use Friday's)
+  const at = date => {
+    if (!date) return latest;
+    let lo = 0, hi = days.length - 1, best = days[0][1];
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (days[mid][0] <= date) { best = days[mid][1]; lo = mid + 1; } else hi = mid - 1; }
+    return best;
+  };
+  return { at, latest };
+}
+
 app.post("/api/etoro-sync", requireAuth, async (req, res) => {
   if (!ETORO_API_KEY || !ETORO_USER_KEY) {
     return res.status(400).json({ error: "eToro API keys not configured" });
@@ -321,7 +349,22 @@ app.post("/api/etoro-sync", requireAuth, async (req, res) => {
     const instMap = {};
     instList.forEach(i => { instMap[i.instrumentID] = i; });
 
-    // 3. Group raw positions by instrumentID → aggregate into single positions with lots
+    // 3. Exchange rates for every purchase date
+    const allOpen = [...rawPositions, ...mirrors.flatMap(m => m.positions || [])];
+    const firstDate = allOpen.map(p => p.openDateTime?.slice(0, 10)).filter(Boolean).sort()[0] || new Date().toISOString().slice(0, 10);
+    let fx = await eurUsdDaily(firstDate).catch(() => null);
+    if (!fx) {
+      // fall back to monthly rates, then to a fixed rate, rather than showing dollars as euros
+      const monthly = await yfMonthly("EURUSD=X").catch(() => null);
+      const keys = monthly ? Object.keys(monthly.points).sort() : [];
+      const latest = keys.length ? monthly.points[keys[keys.length - 1]] : 1.1;
+      fx = { latest, at: d => (d && monthly ? nearestBefore(monthly.points, d.slice(0, 7)) : null) || latest };
+      console.warn("eToro sync: daily EUR/USD unavailable, using", monthly ? "monthly rates" : "1.10");
+    }
+    const toEur = (usd, date) => (usd || 0) / fx.at(date);
+    const r2 = n => Math.round(n * 100) / 100;
+
+    // 4. Group raw positions by instrumentID → aggregate into single positions with lots
     const grouped = {};
     rawPositions.forEach(p => {
       const id = p.instrumentID;
@@ -338,43 +381,65 @@ app.post("/api/etoro-sync", requireAuth, async (req, res) => {
       const region = EXCHANGE_REGION[inst.exchangeID] || "US";
       const name = inst.instrumentDisplayName || ticker;
 
-      const mappedLots = lots.map(l => ({
-        date: l.openDateTime ? l.openDateTime.split("T")[0] : null,
-        invested: l.amount || 0,
-        units: l.units || null,
-        pnl: l.unrealizedPnL?.pnL || 0,
-      }));
+      const mappedLots = lots.map(l => {
+        const date = l.openDateTime ? l.openDateTime.split("T")[0] : null;
+        return {
+          date,
+          invested: r2(toEur(l.amount, date)),           // what you paid, in € on that day
+          units: l.units || null,
+          valueNow: toEur((l.amount || 0) + (l.unrealizedPnL?.pnL || 0), null), // € at today's rate
+        };
+      });
 
       const totalUnits = mappedLots.reduce((s, l) => s + (l.units || 0), 0);
       const totalInvested = mappedLots.reduce((s, l) => s + l.invested, 0);
-      const totalPnl = mappedLots.reduce((s, l) => s + l.pnl, 0);
+      const totalValue = mappedLots.reduce((s, l) => s + l.valueNow, 0);
 
       return {
-        ticker, name, type, region, units: totalUnits, invested: totalInvested,
-        currentValue: totalInvested + totalPnl, pnl: totalPnl,
+        ticker, name, type, region, units: totalUnits, invested: r2(totalInvested),
+        currentValue: r2(totalValue), pnl: r2(totalValue - totalInvested),
         lots: mappedLots.map(l => ({ date: l.date, invested: l.invested, units: l.units })),
       };
     });
 
-    // 4. Mirrors (managed portfolios like Target2033-FT, Core-Moderate)
+    // 5. Mirrors (copy-trading / managed portfolios like Target2033-FT, Core-Moderate).
+    // Each becomes one holding whose purchases are the dates the copied trades opened.
     const mirrorPositions = mirrors.map((m, i) => {
-      const mPositions = m.positions || [];
-      const totalInvested = mPositions.reduce((s, p) => s + (p.amount || 0), 0);
-      const totalPnl = mPositions.reduce((s, p) => s + (p.unrealizedPnL?.pnL || 0), 0);
+      const byDate = {};
+      let valueNow = 0;
+      (m.positions || []).forEach(p => {
+        const date = p.openDateTime ? p.openDateTime.split("T")[0] : null;
+        const k = date || "none";
+        byDate[k] = (byDate[k] || 0) + toEur(p.amount, date);
+        valueNow += toEur((p.amount || 0) + (p.unrealizedPnL?.pnL || 0), null);
+      });
+      const dates = Object.keys(byDate).filter(d => d !== "none").sort();
+      // Cash the copied trader hasn't invested yet still belongs to you
+      const idle = Number(m.availableAmount) > 0 ? Number(m.availableAmount) : 0;
+      if (idle) {
+        const d = dates[0] || "none";
+        byDate[d] = (byDate[d] || 0) + toEur(idle, dates[0] || null);
+        valueNow += toEur(idle, null);
+      }
+      const lots = Object.entries(byDate)
+        .sort(([a], [b]) => (a < b ? -1 : 1))
+        .map(([d, eur]) => ({ date: d === "none" ? null : d, invested: r2(eur), units: null }));
+      const invested = lots.reduce((s, l) => s + l.invested, 0);
       return {
         ticker: null,
-        name: `Managed Portfolio ${i + 1}`,
+        name: m.parentUsername ? `Copy: ${m.parentUsername}` : `Managed Portfolio ${i + 1}`,
         type: "fund",
         region: "Global",
         units: null,
-        invested: totalInvested,
-        currentValue: totalInvested + totalPnl,
-        pnl: totalPnl,
-        lots: [{ date: null, invested: totalInvested, units: null }],
+        invested: r2(invested),
+        currentValue: r2(valueNow),
+        pnl: r2(valueNow - invested),
+        lots: lots.length ? lots : [{ date: null, invested: 0, units: null }],
       };
     });
 
-    res.json({ positions: [...positions, ...mirrorPositions] });
+    console.log(`eToro sync: ${positions.length} holdings + ${mirrorPositions.length} copy portfolios, EUR/USD now ${fx.latest.toFixed(4)}`);
+    res.json({ positions: [...positions, ...mirrorPositions], fxRate: fx.latest });
   } catch (err) {
     console.error("eToro sync error:", err);
     res.status(500).json({ error: "eToro sync failed" });
