@@ -6,10 +6,12 @@ A personal investment portfolio tracker with a persistent AI advisor. Built to r
 
 ## What it does
 
-- **Portfolio tracker** — edit your positions, see breakdowns by region, type, and platform
-- **Allocation planner** — model where to put new money with sliders, see projected totals
-- **AI Advisor** — one continuous conversation that remembers everything across sessions. Ask anything, get allocation advice, discuss strategy. Never loses history.
-- **Research** — AI-powered deep dives on specific topics (Spain tax, ARS exit strategies, ETFs, crypto)
+- **Overview** — what everything is worth, how much of it is your own money, total gain, average yearly return (XIRR), a month-by-month "worth vs. money put in" chart, results per year (money you added vs. what the market added), plain-language insights and best/worst holdings
+- **Holdings** — sortable table of everything you own; click a holding to see every purchase, edit it, or ask about it. Live prices, eToro and Binance sync
+- **Activity** — every purchase by month: what, when, at what price, and what it's worth today. Filter by year, month or platform
+- **Plan** — split new money across holdings and see how your mix shifts; keep your long-term strategy and profile
+- **Research** — background reading on preset or custom topics
+- **Advisor chat sidebar** — always available on the right (a button on phones). It sees your holdings, dated purchase history, yearly results and which page you're looking at. Every card has an "ask" shortcut into it
 
 ---
 

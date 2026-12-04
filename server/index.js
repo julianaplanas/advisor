@@ -130,8 +130,15 @@ app.post("/api/ai", requireAuth, async (req, res) => {
 
     if (!resp.ok) {
       const txt = await resp.text();
-      console.error("OpenRouter error:", txt);
-      return res.status(resp.status).json({ error: "AI service error", detail: txt });
+      console.error(`OpenRouter error (${resp.status}):`, txt);
+      // Never forward the provider's 401/403 — the browser would read it as "your
+      // session expired" and log you out. Report it as a bad gateway instead.
+      const hint = resp.status === 401 || resp.status === 403
+        ? "OpenRouter rejected the API key. Check OPENROUTER_API_KEY in Railway and redeploy."
+        : resp.status === 402
+        ? "OpenRouter account is out of credits."
+        : "The AI service returned an error.";
+      return res.status(502).json({ error: hint, detail: txt });
     }
 
     const data = await resp.json();
@@ -297,7 +304,11 @@ app.post("/api/etoro-sync", requireAuth, async (req, res) => {
     const pnlResp = await fetch("https://public-api.etoro.com/api/v1/trading/info/real/pnl", { headers: etoroHeaders() });
     if (!pnlResp.ok) {
       const txt = await pnlResp.text();
-      return res.status(pnlResp.status).json({ error: "eToro API error", detail: txt });
+      console.error(`eToro error (${pnlResp.status}):`, txt);
+      const hint = pnlResp.status === 401 || pnlResp.status === 403
+        ? "eToro rejected the API keys. Check ETORO_PUBLIC_KEY / ETORO_API_KEY in Railway."
+        : "eToro API error";
+      return res.status(502).json({ error: hint, detail: txt });
     }
     const pnlData = await pnlResp.json();
     const rawPositions = pnlData.clientPortfolio?.positions || [];
@@ -392,7 +403,12 @@ app.post("/api/binance-sync", requireAuth, async (req, res) => {
 
     // 1. Spot balances
     const spotResp = await fetch("https://api.binance.com/api/v3/account?" + binanceSign("timestamp=" + ts), { headers });
-    const spotData = spotResp.ok ? await spotResp.json() : {};
+    if (!spotResp.ok) {
+      const txt = await spotResp.text();
+      console.error(`Binance error (${spotResp.status}):`, txt);
+      return res.status(502).json({ error: "Binance rejected the request. Check BINANCE_PUBLIC_KEY / BINANCE_API_KEY in Railway.", detail: txt });
+    }
+    const spotData = await spotResp.json();
     const spotBalances = {};
     (spotData.balances || []).forEach(b => {
       const amount = parseFloat(b.free) + parseFloat(b.locked);
@@ -436,6 +452,88 @@ app.post("/api/binance-sync", requireAuth, async (req, res) => {
     console.error("Binance sync error:", err);
     res.status(500).json({ error: "Binance sync failed" });
   }
+});
+
+// ─── MONTHLY PRICE HISTORY ───────────────────────────────────────────────────
+// Used by the Overview to rebuild "what was my portfolio worth each month".
+// Returns { series: { [ticker]: { "YYYY-MM": priceEur } } }. Cached 12h in memory.
+const HISTORY_TTL = 12 * 60 * 60 * 1000;
+const historyCache = new Map();
+
+async function yfMonthly(symbol) {
+  const cached = historyCache.get(symbol);
+  if (cached && Date.now() - cached.at < HISTORY_TTL) return cached.data;
+  const r = await fetch(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1mo&range=10y`, {
+    headers: { "User-Agent": "Mozilla/5.0", Accept: "application/json" },
+  });
+  if (!r.ok) return null;
+  const d = await r.json();
+  const result = d?.chart?.result?.[0];
+  if (!result?.timestamp) return null;
+  const closes = result.indicators?.quote?.[0]?.close || [];
+  const points = {};
+  result.timestamp.forEach((t, i) => {
+    const c = closes[i];
+    if (c == null) return;
+    points[new Date(t * 1000).toISOString().slice(0, 7)] = c;
+  });
+  if (!Object.keys(points).length) return null;
+  const data = { currency: result.meta?.currency, points };
+  historyCache.set(symbol, { at: Date.now(), data });
+  return data;
+}
+
+function nearestBefore(points, month) {
+  if (points[month] != null) return points[month];
+  const keys = Object.keys(points).filter(k => k <= month).sort();
+  return keys.length ? points[keys[keys.length - 1]] : null;
+}
+
+app.post("/api/history", requireAuth, async (req, res) => {
+  const tickers = [...new Set((req.body?.tickers || []).filter(t => typeof t === "string" && t))].slice(0, 60);
+  if (!tickers.length) return res.json({ series: {} });
+
+  const [eurUsd, gbpEur] = await Promise.all([
+    yfMonthly("EURUSD=X").catch(() => null),
+    yfMonthly("GBPEUR=X").catch(() => null),
+  ]);
+
+  const series = {};
+  await Promise.all(tickers.map(async ticker => {
+    try {
+      const base = ticker.replace(/-EUR$/, "");
+      let data = null;
+      if (CRYPTO_IDS[base] || ["ADA","AVAX","LINK","XRP","DOT"].includes(base)) {
+        data = await yfMonthly(`${base}-EUR`);
+      } else {
+        data = await yfMonthly(ticker);
+        if (!data) {
+          const [sym, exchange] = ticker.split(".");
+          for (const alt of (STOOQ_FALLBACKS[exchange] || [])) {
+            data = await yfMonthly(`${sym}.${alt === "UK" ? "L" : alt}`).catch(() => null);
+            if (data) break;
+          }
+        }
+      }
+      if (!data) return;
+      const out = {};
+      for (const [month, price] of Object.entries(data.points)) {
+        const cur = data.currency;
+        let eur = price;
+        if (cur === "USD") {
+          const fx = eurUsd ? nearestBefore(eurUsd.points, month) : null;
+          eur = price / (fx || 1.1);
+        } else if (cur === "GBp" || cur === "GBP") {
+          const fx = gbpEur ? nearestBefore(gbpEur.points, month) : null;
+          eur = (cur === "GBp" ? price / 100 : price) * (fx || 1.17);
+        }
+        out[month] = eur;
+      }
+      series[ticker] = out;
+    } catch (e) { console.error("history error", ticker, e.message); }
+  }));
+
+  res.json({ series });
 });
 
 // ─── HISTORICAL PRICE ─────────────────────────────────────────────────────────
