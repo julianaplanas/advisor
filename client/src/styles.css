@@ -72,6 +72,7 @@ button { cursor: pointer; }
   display: grid;
   grid-template-columns: var(--nav-w) minmax(0, 1fr);
   height: 100vh;
+  height: 100dvh;
 }
 .shell.chat-docked { grid-template-columns: var(--nav-w) minmax(0, 1fr) var(--chat-w); }
 
@@ -276,7 +277,7 @@ table.t { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-
   border-left: 1px solid var(--border);
   background: var(--surface);
   display: flex; flex-direction: column;
-  height: 100vh; min-width: 0;
+  height: 100vh; height: 100dvh; min-width: 0;
 }
 .chat.floating {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 90;
@@ -293,7 +294,7 @@ table.t { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-
 .msg.assistant .bubble { background: var(--surface-2); border-bottom-left-radius: 4px; }
 .msg.error .bubble { background: var(--down-soft); color: var(--down); }
 .msg-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-.chat-input { border-top: 1px solid var(--border); padding: 12px; display: flex; gap: 8px; align-items: flex-end; }
+.chat-input { border-top: 1px solid var(--border); padding: 12px 12px calc(12px + env(safe-area-inset-bottom)); display: flex; gap: 8px; align-items: flex-end; }
 .chat-input textarea { flex: 1; resize: none; max-height: 160px; min-height: 40px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; outline: none; line-height: 1.4; }
 .chat-input textarea:focus { border-color: var(--accent); }
 .suggest { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
@@ -367,7 +368,9 @@ table.t { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-
   .buy { grid-template-columns: 44px minmax(0, 1fr) auto; }
   .buy .hide-sm { display: none; }
   .lot { grid-template-columns: 1fr 1fr; }
-  .chat.floating { width: 100vw; }
+  .chat.floating { width: 100vw; height: auto; }
+  /* 16px stops iPhone from zooming into the box when you tap it */
+  .chat-input textarea { font-size: 16px; }
   .overlay { padding: 0; align-items: flex-end; }
   .modal { border-radius: 18px 18px 0 0; }
 }
