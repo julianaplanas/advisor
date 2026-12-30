@@ -340,7 +340,7 @@ table.t { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-
 .research-grid { grid-template-columns: minmax(0, 280px) minmax(0, 1fr); align-items: start; }
 
 /* ─── Login ──────────────────────────────────────────────────────────────── */
-.login { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.login { min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
 .login-card { width: 100%; max-width: 360px; }
 
 /* ─── Responsive ─────────────────────────────────────────────────────────── */
@@ -371,8 +371,11 @@ table.t { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-
   .chat.floating { width: 100vw; height: auto; }
   /* 16px stops iPhone from zooming into the box when you tap it */
   .chat-input textarea { font-size: 16px; }
-  .overlay { padding: 0; align-items: flex-end; }
-  .modal { border-radius: 18px 18px 0 0; }
+  .overlay { padding: 0; align-items: flex-start; overscroll-behavior: contain; }
+  .modal { border-radius: 18px 18px 0 0; margin-top: auto; }
+  .modal-foot { padding-bottom: calc(20px + env(safe-area-inset-bottom)); }
+  .toasts { bottom: calc(84px + env(safe-area-inset-bottom)); }
+  .input, .select, .textarea { font-size: 16px; }
 }
 @media (max-width: 520px) {
   .grid-4 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
